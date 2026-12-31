@@ -1,0 +1,38 @@
+FROM docker.io/library/node:24.22.2-bookworm-slim AS hapi
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates git openssh-client curl ripgrep python3-venv tini \
+        chromium fonts-wqy-microhei fonts-liberation \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g --no-audit --no-fund \
+        @twsxtd/hapi@0.37.5 @openai/codex@0.180.0 @playwright/cli@0.1.27 \
+    && hapi --version && codex --version && playwright-cli --version \
+    && npm cache clean --force
+
+RUN groupmod -n agent node && usermod -l agent -d /home/agent -m -s /bin/bash node \
+    && install -d -o agent -g agent /workspace
+COPY workbench/install-mihomo.sh /tmp/install-mihomo.sh
+RUN sh /tmp/install-mihomo.sh && rm /tmp/install-mihomo.sh
+
+ENV HOME=/home/agent USER=agent LOGNAME=agent LANG=C.UTF-8 TZ=Asia/Shanghai XDG_RUNTIME_DIR=/tmp/agent \
+    NPM_CONFIG_PREFIX=/home/agent/.local VIRTUAL_ENV=/home/agent/.venvs/webtop \
+    PLAYWRIGHT_MCP_EXECUTABLE_PATH=/usr/bin/chromium PLAYWRIGHT_MCP_SANDBOX=true
+# 同时覆盖 HAPI 子进程和 kubectl exec 打开的终端。
+ENV PATH="${VIRTUAL_ENV}/bin:${HOME}/.local/bin:${PATH}" \
+    HTTP_PROXY=http://127.0.0.1:17890 HTTPS_PROXY=http://127.0.0.1:17890 \
+    NO_PROXY=localhost,127.0.0.1,::1,host.docker.internal,host.containers.internal
+ENV http_proxy=$HTTP_PROXY https_proxy=$HTTPS_PROXY no_proxy=$NO_PROXY NODE_USE_ENV_PROXY=1 \
+    PLAYWRIGHT_MCP_PROXY_SERVER=$HTTP_PROXY PLAYWRIGHT_MCP_PROXY_BYPASS=$NO_PROXY
+
+# PVC 根目录可能归 root 所有，只信任该工作区。
+RUN git config --system --add safe.directory /workspace
+
+COPY workbench/profile.sh /etc/profile.d/webtop-agent.sh
+COPY workbench/start.sh workbench/proxy.mjs /opt/workbench/
+COPY --chmod=755 workbench/proxy.sh /usr/local/bin/webtop-proxy
+USER 1000:1000
+WORKDIR /workspace
+EXPOSE 3006
+ENTRYPOINT ["/usr/bin/tini", "--", "/bin/bash", "/opt/workbench/start.sh"]
+CMD ["hapi"]
